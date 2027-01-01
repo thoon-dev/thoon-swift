@@ -3,6 +3,7 @@ import ThoonCore
 
 /// Protocol describing the subset of a Sparkle 2 `SPUUpdater` / `SPUStandardUpdaterController`
 /// needed to feed Thoon channel URLs without importing Sparkle.
+@MainActor
 public protocol ThoonSparkleFeedDriver: AnyObject {
     func setFeedURL(_ url: URL?)
     func checkForUpdatesInBackground()
@@ -18,14 +19,8 @@ public final class ThoonSparkleBridge: Sendable {
     }
 
     /// Returns the Sparkle `appcast.xml` feed URL for a channel (defaults to `client.options.channel`).
-    public func appcastURL(channel: String? = nil) -> URL {
-        Self.appcastURL(
-            org: client.options.org,
-            project: client.options.project,
-            channel: channel ?? client.options.channel,
-            baseURL: client.options.baseUrl,
-            feedBaseURL: client.options.feedBaseUrl
-        )
+    public func appcastURL(channel: String? = nil) throws -> URL {
+        try client.urls(channel: channel).appcast
     }
 
     /// Static helper to build a Sparkle `appcast.xml` URL for a given org, project, and channel.
@@ -33,28 +28,25 @@ public final class ThoonSparkleBridge: Sendable {
         org: String,
         project: String,
         channel: String = "stable",
-        baseURL: URL = URL(string: "https://api.thoon.dev")!,
+        baseURL: URL = ThoonOptions.defaultBaseURL,
         feedBaseURL: URL? = nil
-    ) -> URL {
-        if let custom = feedBaseURL {
-            return custom
-                .appendingPathComponent("ch")
-                .appendingPathComponent(channel)
-                .appendingPathComponent("appcast.xml")
-        }
-        return baseURL
-            .appendingPathComponent("u")
-            .appendingPathComponent(org)
-            .appendingPathComponent(project)
-            .appendingPathComponent("ch")
-            .appendingPathComponent(channel)
-            .appendingPathComponent("appcast.xml")
+    ) throws -> URL {
+        let options = ThoonOptions(
+            org: org,
+            project: project,
+            channel: channel,
+            currentVersion: "0.0.0",
+            baseUrl: baseURL,
+            feedBaseUrl: feedBaseURL
+        )
+        return try ThoonClient.urls(for: options, channel: channel).appcast
     }
 
     /// Points a Sparkle updater driver at the resolved `appcast.xml` URL for `channel`.
+    @MainActor
     @discardableResult
-    public func configure(driver: ThoonSparkleFeedDriver, channel: String? = nil) -> URL {
-        let url = appcastURL(channel: channel)
+    public func configure(driver: ThoonSparkleFeedDriver, channel: String? = nil) throws -> URL {
+        let url = try appcastURL(channel: channel)
         driver.setFeedURL(url)
         return url
     }
@@ -79,9 +71,10 @@ public final class ThoonSparkleBridge: Sendable {
     }
 
     /// Convenience helper that configures the feed URL and triggers a background update check.
+    @MainActor
     @discardableResult
-    public func checkForUpdates(driver: ThoonSparkleFeedDriver, channel: String? = nil) -> URL {
-        let url = configure(driver: driver, channel: channel)
+    public func checkForUpdates(driver: ThoonSparkleFeedDriver, channel: String? = nil) throws -> URL {
+        let url = try configure(driver: driver, channel: channel)
         driver.checkForUpdatesInBackground()
         return url
     }

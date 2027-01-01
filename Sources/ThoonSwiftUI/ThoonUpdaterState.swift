@@ -12,7 +12,7 @@ public final class ThoonUpdaterState: ObservableObject {
         case checking
         case upToDate
         case available(version: String, notes: String?)
-        case manualUpdateRequired
+        case manualUpdateRequired(details: ThoonManualUpdateDetails?)
         case failed(String)
     }
 
@@ -23,6 +23,7 @@ public final class ThoonUpdaterState: ObservableObject {
     @Published public private(set) var isChecking: Bool = false
     @Published public private(set) var lastCheckedAt: Date?
     @Published public private(set) var didReportStart: Bool = false
+    @Published public private(set) var lastError: String?
 
     public let client: ThoonClient
 
@@ -35,14 +36,17 @@ public final class ThoonUpdaterState: ObservableObject {
         do {
             try await client.reportStart()
             didReportStart = true
+            lastError = nil
         } catch {
-            // Startup telemetry should never interrupt the app launch.
+            // Startup telemetry must never interrupt app launch, but expose the error.
+            lastError = String(describing: error)
         }
     }
 
     public func checkForUpdates() async {
         isChecking = true
         status = .checking
+        lastError = nil
         defer {
             isChecking = false
             lastCheckedAt = Date()
@@ -51,24 +55,33 @@ public final class ThoonUpdaterState: ObservableObject {
         do {
             let result = try await client.checkUpdate()
             switch result {
-            case let .upToDate(skew):
+            case let .upToDate(skew, _):
                 self.skew = skew
                 self.availableRelease = nil
                 self.selectedAsset = nil
                 self.status = .upToDate
-            case let .available(release, asset, skew):
+            case let .notModified(skew, _):
+                if let skew { self.skew = skew }
+                if case .checking = self.status {
+                    self.status = self.availableRelease.map {
+                        .available(version: $0.version, notes: $0.notes)
+                    } ?? .upToDate
+                }
+            case let .available(release, asset, skew, _):
                 self.skew = skew
                 self.availableRelease = release
                 self.selectedAsset = asset
                 self.status = .available(version: release.version, notes: release.notes)
-            case let .manualUpdateRequired(skew):
+            case let .manualUpdateRequired(details, skew):
                 self.skew = skew
                 self.availableRelease = nil
                 self.selectedAsset = nil
-                self.status = .manualUpdateRequired
+                self.status = .manualUpdateRequired(details: details)
             }
         } catch {
-            self.status = .failed(String(describing: error))
+            let message = String(describing: error)
+            self.lastError = message
+            self.status = .failed(message)
         }
     }
 }

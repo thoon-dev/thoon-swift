@@ -1,6 +1,6 @@
 # Thoon SDK for Swift
 
-Update checks, verified downloads and Crash Guard reports for Swift apps that are published with [Thoon](https://thoon-docs.thoon.workers.dev). Foundation and CryptoKit only. Needs macOS 13 or iOS 16.
+Update checks, verified downloads, changelogs, and Crash Guard reports for Swift 6 apps published with [Thoon](https://docs.thoon.dev). Foundation and CryptoKit only. Requires macOS 13 or iOS 16.
 
 > [!WARNING]
 > Experimental, before v1. The API can still change. There is no tagged version yet.
@@ -19,44 +19,50 @@ targets: [
 
 | Product | For |
 | --- | --- |
-| [`ThoonCore`](Sources/ThoonCore) | The client, SHA-256 checks and Crash Guard |
-| [`ThoonSparkle`](Sources/ThoonSparkle) | Sparkle 2: appcast address and Crash Guard, without importing Sparkle |
-| [`ThoonSwiftUI`](Sources/ThoonSwiftUI) | An `ObservableObject` with the state of the updater |
+| [`ThoonCore`](Sources/ThoonCore) | `Sendable` client, ETag/304, structured 426, changelog, SHA-256 verification, and Crash Guard |
+| [`ThoonSparkle`](Sources/ThoonSparkle) | `@MainActor` Sparkle 2 bridge: appcast URL and Crash Guard without importing Sparkle |
+| [`ThoonSwiftUI`](Sources/ThoonSwiftUI) | `@MainActor` `ObservableObject` state wrapper exposing `status` and `lastError` |
 
 ```swift
 import Foundation
 import ThoonCore
 
-let client = ThoonClient(options: ThoonOptions(
+let client = try ThoonClient(options: ThoonOptions(
     org: "acme",
     project: "desktop",
-    currentVersion: "1.2.0",
-    baseUrl: URL(string: "https://thoon-api.thoon.workers.dev")!
+    currentVersion: "1.2.0"
 ))
 
-if case let .available(release, asset?, _) = try await client.checkUpdate() {
-    // Throws if the SHA-256 differs
-    let data = try await client.downloadVerified(asset: asset)
-    print(release.version, data.count)
+switch try await client.checkUpdate() {
+case let .available(release, asset?, _, _):
+    let fileURL = try await client.downloadVerified(asset: asset, to: destinationURL)
+    print(release.version, fileURL.path)
+case let .manualUpdateRequired(details, _):
+    print("Manual update required:", details?.minimumVersion ?? "")
+case .notModified, .upToDate:
+    break
 }
+
 try await client.reportStart()
 ```
 
-`baseUrl` defaults to `https://api.thoon.dev`, which is not live yet. Until it is, set it to `https://thoon-api.thoon.workers.dev`.
-
 ## Test
+
+```bash
+swift test
+```
+
+On macOS CommandLineTools without XCTest, run the internal smoke test target:
 
 ```bash
 swift run ThoonSmokeTest
 ```
 
-`ThoonSmokeTest` needs no XCTest. With Xcode installed, `swift test` runs the unit tests.
-
 ## Other languages
 
 [TypeScript](https://github.com/thoon-dev/thoon-ts) · [Go](https://github.com/thoon-dev/thoon-go) · [Rust](https://github.com/thoon-dev/thoon-rs) · [Python](https://github.com/thoon-dev/thoon-python) · [.NET](https://github.com/thoon-dev/thoon-dotnet) · [Dart and Flutter](https://github.com/thoon-dev/thoon-dart) · [Java and Kotlin](https://github.com/thoon-dev/thoon-java) · [C++](https://github.com/thoon-dev/thoon-cpp)
 
-[Docs](https://thoon-docs.thoon.workers.dev) · [CLI and GitHub Actions](https://github.com/thoon-dev/thoon) · [Examples](https://github.com/thoon-dev/examples)
+[Docs](https://docs.thoon.dev) · [CLI and GitHub Actions](https://github.com/thoon-dev/thoon) · [Examples](https://github.com/thoon-dev/examples)
 
 ## License
 

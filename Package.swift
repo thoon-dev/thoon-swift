@@ -1,4 +1,4 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.0
 import PackageDescription
 
 let package = Package(
@@ -11,7 +11,6 @@ let package = Package(
         .library(name: "ThoonCore", targets: ["ThoonCore"]),
         .library(name: "ThoonSparkle", targets: ["ThoonSparkle"]),
         .library(name: "ThoonSwiftUI", targets: ["ThoonSwiftUI"]),
-        .executable(name: "ThoonSmokeTest", targets: ["ThoonSmokeTest"]),
     ],
     targets: [
         .target(name: "ThoonCore"),
