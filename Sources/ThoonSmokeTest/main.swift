@@ -1,8 +1,17 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#endif
 import Foundation
-import ThoonCore
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+@testable import ThoonCore
+#if os(macOS)
 import ThoonSparkle
+#endif
+#if canImport(SwiftUI) && canImport(Combine)
 import ThoonSwiftUI
+#endif
 
 enum SmokeError: Error, CustomStringConvertible {
     case assertionFailed(String)
@@ -17,6 +26,23 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
     if !condition() {
         throw SmokeError.assertionFailed(message)
     }
+}
+
+func readBody(_ req: URLRequest) -> Data {
+    if let body = req.httpBody, !body.isEmpty {
+        return body
+    }
+    guard let stream = req.httpBodyStream else { return Data() }
+    stream.open()
+    defer { stream.close() }
+    var bodyData = Data()
+    var buffer = [UInt8](repeating: 0, count: 4096)
+    while stream.hasBytesAvailable {
+        let read = stream.read(&buffer, maxLength: buffer.count)
+        if read <= 0 { break }
+        bodyData.append(buffer, count: read)
+    }
+    return bodyData
 }
 
 final class MockURLProtocol: URLProtocol, @unchecked Sendable {
@@ -67,6 +93,8 @@ final class Recorder: @unchecked Sendable {
     var changelogQuery = ""
     var downloadSentSensitiveHeader = false
     var sawStartRollback = false
+    var lastCrashBody = ""
+    var requestCount = 0
     var mode = "normal"
 
     func record(_ block: (Recorder) -> Void) {
@@ -75,10 +103,10 @@ final class Recorder: @unchecked Sendable {
         block(self)
     }
 
-    func snapshot() -> (paths: [String], feedQuery: String, changelogQuery: String, downloadSentSensitiveHeader: Bool, sawStartRollback: Bool) {
+    func snapshot() -> (paths: [String], feedQuery: String, changelogQuery: String, downloadSentSensitiveHeader: Bool, sawStartRollback: Bool, lastCrashBody: String, requestCount: Int) {
         lock.lock()
         defer { lock.unlock() }
-        return (paths, feedQuery, changelogQuery, downloadSentSensitiveHeader, sawStartRollback)
+        return (paths, feedQuery, changelogQuery, downloadSentSensitiveHeader, sawStartRollback, lastCrashBody, requestCount)
     }
 
     func setMode(_ newMode: String) {
@@ -94,6 +122,7 @@ final class Recorder: @unchecked Sendable {
     }
 }
 
+#if os(macOS)
 @MainActor
 final class MockSparkleDriver: ThoonSparkleFeedDriver {
     var feedURL: URL?
@@ -107,10 +136,26 @@ final class MockSparkleDriver: ThoonSparkleFeedDriver {
         didCheckInBackground = true
     }
 }
+#endif
 
 @main
 struct ThoonSmokeTest {
     static func main() async throws {
+        // 0. Pure-Swift FIPS 180-4 SHA-256 NIST vectors
+        try expect(
+            PureSHA256.hashHex(Data()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "PureSHA256 empty vector"
+        )
+        try expect(
+            PureSHA256.hashHex(Data("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "PureSHA256 abc vector"
+        )
+        try expect(
+            PureSHA256.hashHex(Data("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".utf8))
+                == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            "PureSHA256 448-bit vector"
+        )
+
         // 1. Verify validation & normalization
         do {
             _ = try ThoonClient(options: ThoonOptions(org: "  ", project: "mac", currentVersion: "1.0.0"))
@@ -133,9 +178,9 @@ struct ThoonSmokeTest {
         try expect(ThoonClient.normalizeArch("arm64e") == "aarch64", "normalizeArch arm64e")
         try expect(ThoonClient.normalizeArch("x64") == "x86_64", "normalizeArch x64")
 
-        // 2. Verify ThoonCore update check, ETag/304, 426, changelog, downloadVerified(to:), and reports.
+        // 2. Verify ThoonCore update check, ETag/304, 426, 429, 204, changelog, downloadVerified(to:), redirects, PII scrubbing, and reports.
         let payload = Data("swift-smoke-binary".utf8)
-        let digest = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        let digest = ThoonClient.sha256Hex(payload)
         let feedJSON = """
         {"version":"2.1.0","releaseId":"rel_1","channel":"stable","notes":"Faster","critical":true,"assets":[{"id":"a1","platform":"macos","arch":"arm64","kind":"full","component":"main","fileName":"app.zip","sha256":"sha256:\(digest)","url":"https://api.thoon.dev/r/a1"}]}
         """
@@ -150,21 +195,39 @@ struct ThoonSmokeTest {
         MockURLProtocol.handler = { req in
             let path = req.url?.path ?? ""
             let mode = recorder.getMode()
-            recorder.record { $0.paths.append(path) }
+            recorder.record {
+                $0.paths.append(path)
+                $0.requestCount += 1
+            }
 
             if path.hasSuffix("/generic.json") {
                 recorder.record { $0.feedQuery = req.url?.query ?? "" }
+                if mode == "204" {
+                    return (204, ["X-Thoon-Min-Version": "1.5.0, 1.5.0", "X-Thoon-Offered": "0, 0"], Data())
+                }
                 if mode == "426" {
                     return (
                         426,
-                        ["X-Thoon-Min-Version": "2.0.0", "X-Thoon-Offered": "0"],
+                        ["X-Thoon-Min-Version": "2.0.0, 2.0.0", "X-Thoon-Offered": "0, 0"],
                         Data(manual426JSON.utf8)
                     )
+                }
+                if mode == "429" {
+                    return (429, ["Retry-After": "17"], Data("slow down".utf8))
+                }
+                if mode == "downgrade" {
+                    return (302, ["Location": "http://127.0.0.1/downgrade"], Data())
+                }
+                if mode == "userinfo" {
+                    return (302, ["Location": "https://u:p@cdn.example.com/a"], Data())
+                }
+                if mode == "6hops" {
+                    return (302, ["Location": "/hop/1"], Data())
                 }
                 if req.value(forHTTPHeaderField: "If-None-Match") == "\"rel-1\"" && mode == "etag" {
                     return (
                         304,
-                        ["ETag": "\"rel-1\"", "X-Thoon-Offered": "1"],
+                        ["ETag": "\"rel-1\"", "X-Thoon-Offered": "1, 1"],
                         Data()
                     )
                 }
@@ -172,15 +235,25 @@ struct ThoonSmokeTest {
                     200,
                     [
                         "ETag": "\"rel-1\"",
-                        "X-Thoon-Min-Version": "1.5.0",
-                        "X-Thoon-Skew-Status": "behind",
-                        "X-Thoon-Offered": "1",
+                        "X-Thoon-Min-Version": "1.5.0, 1.5.0",
+                        "X-Thoon-Skew-Status": "behind, behind",
+                        "X-Thoon-Offered": "1, 1",
                     ],
                     Data(feedJSON.utf8)
                 )
             }
+            if path.hasPrefix("/hop/") {
+                let n = Int(path.replacingOccurrences(of: "/hop/", with: "")) ?? 0
+                if n < 6 {
+                    return (302, ["Location": "/hop/\(n + 1)"], Data())
+                }
+                return (204, [:], Data())
+            }
             if path.hasSuffix("/changelog.json") {
                 recorder.record { $0.changelogQuery = req.url?.query ?? "" }
+                if req.value(forHTTPHeaderField: "If-None-Match") == "\"cl-1\"" {
+                    return (304, ["ETag": "\"cl-1\""], Data())
+                }
                 return (200, ["ETag": "\"cl-1\""], Data(changelogJSON.utf8))
             }
             if path == "/r/a1" {
@@ -190,26 +263,21 @@ struct ThoonSmokeTest {
                 return (200, [:], payload)
             }
             if path.hasSuffix("/boot-ok") {
-                var bodyData = req.httpBody ?? Data()
-                if bodyData.isEmpty, let stream = req.httpBodyStream {
-                    stream.open()
-                    defer { stream.close() }
-                    var buffer = [UInt8](repeating: 0, count: 4096)
-                    while stream.hasBytesAvailable {
-                        let read = stream.read(&buffer, maxLength: buffer.count)
-                        if read <= 0 { break }
-                        bodyData.append(buffer, count: read)
-                    }
-                }
-                let text = String(data: bodyData, encoding: .utf8) ?? ""
+                let text = String(data: readBody(req), encoding: .utf8) ?? ""
                 if text.contains("rollbackFromVersion") {
                     recorder.record { $0.sawStartRollback = true }
                 }
+            } else if path.hasPrefix("/c/") {
+                let text = String(data: readBody(req), encoding: .utf8) ?? ""
+                recorder.record { $0.lastCrashBody = text }
             }
             return (202, [:], Data(#"{"accepted":true}"#.utf8))
         }
 
         let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        config.httpShouldSetCookies = false
         config.protocolClasses = [MockURLProtocol.self]
         let session = URLSession(configuration: config)
         let client = try ThoonClient(
@@ -236,8 +304,9 @@ struct ThoonSmokeTest {
         }
         try expect(release.version == "2.1.0", "expected release version 2.1.0")
         try expect(etag == "\"rel-1\"", "expected ETag")
-        try expect(skew?.minVersion == "1.5.0", "expected skew minVersion 1.5.0")
-        try expect(skew?.offered == true, "expected offered == true")
+        try expect(skew?.minVersion == "1.5.0", "expected comma-folded skew minVersion 1.5.0")
+        try expect(skew?.status == "behind", "expected comma-folded skew status behind")
+        try expect(skew?.offered == true, "expected comma-folded offered == true")
         guard let matched = asset else {
             throw SmokeError.assertionFailed("expected matching asset (alias-normalized)")
         }
@@ -250,6 +319,14 @@ struct ThoonSmokeTest {
         }
         try expect(nmEtag == "\"rel-1\"", "expected 304 ETag")
 
+        // 204 UpToDate
+        recorder.setMode("204")
+        let upToDate = try await client.checkUpdate()
+        guard case let .upToDate(uSkew, _) = upToDate else {
+            throw SmokeError.assertionFailed("expected upToDate")
+        }
+        try expect(uSkew?.offered == false, "expected offered == false on 204")
+
         // Structured 426
         recorder.setMode("426")
         let manual = try await client.checkUpdate()
@@ -259,6 +336,25 @@ struct ThoonSmokeTest {
         try expect(details?.minimumVersion == "2.0.0", "expected 426 minimumVersion")
         try expect(details?.latestVersion == "2.5.0", "expected 426 latestVersion")
         try expect(details?.notes == "Reinstall", "expected 426 notes")
+
+        // 429 Retry-After
+        recorder.setMode("429")
+        do {
+            _ = try await client.checkUpdate()
+            throw SmokeError.assertionFailed("expected 429 error")
+        } catch let ThoonError.httpStatus(code, _, retryAfter) {
+            try expect(code == 429, "expected 429 status")
+            try expect(retryAfter == 17, "expected retryAfter == 17")
+        }
+
+        // Redirect security checks
+        for mode in ["downgrade", "userinfo", "6hops"] {
+            recorder.setMode(mode)
+            do {
+                _ = try await client.checkUpdate()
+                throw SmokeError.assertionFailed("expected redirectRefused for mode \(mode)")
+            } catch ThoonError.redirectRefused {}
+        }
         recorder.setMode("normal")
 
         // Atomic file download
@@ -269,12 +365,14 @@ struct ThoonSmokeTest {
         let writtenData = try Data(contentsOf: writtenURL)
         try expect(writtenData == payload, "downloaded file mismatch")
 
-        // Changelog with + encoding, cursor, and Safe URL filtering
+        // Changelog with + encoding, cursor, Safe URL filtering, and 304
         let cl = try await client.changelog(since: "1.0.0+build.7", limit: 10, cursor: "cur_1")
         try expect(cl.nextCursor == "cur_2", "expected changelog nextCursor")
         try expect(cl.releases.count == 2, "expected 2 changelog entries")
         try expect(cl.releases[0].url == "https://thoon.dev/r1", "expected trusted changelog url")
         try expect(cl.releases[1].url == nil, "expected javascript: url dropped")
+        let cl304 = try await client.changelog(since: "1.0.0+build.7", limit: 10, cursor: "cur_1")
+        try expect(cl304.notModified, "expected changelog 304 notModified")
 
         // Missing checksum refused before HTTP
         let unhashed = try JSONDecoder().decode(ThoonAsset.self, from: Data(#"""
@@ -286,7 +384,10 @@ struct ThoonSmokeTest {
         } catch ThoonError.missingChecksum {}
 
         try await client.reportStart(rollbackFromVersion: "1.9.0", rebootReason: "ota_rollback")
-        try await client.reportCrash(ThoonCrashReport(errorType: "fatal", message: "boom"))
+        try await client.reportCrash(ThoonCrashReport(
+            errorType: "fatal",
+            message: "boom for alice@example.com with Bearer tok123 at /Users/alice/app.swift"
+        ))
 
         let snap = recorder.snapshot()
         try expect(snap.feedQuery.contains("currentVersion=2.0.0%2B7"), "expected encoded + in feed: \(snap.feedQuery)")
@@ -294,7 +395,11 @@ struct ThoonSmokeTest {
         try expect(snap.changelogQuery.contains("cursor=cur_1"), "expected cursor in changelog: \(snap.changelogQuery)")
         try expect(!snap.downloadSentSensitiveHeader, "download must not send sensitive headers")
         try expect(snap.sawStartRollback, "expected rollbackFromVersion in boot-ok payload")
+        try expect(!snap.lastCrashBody.contains("alice@example.com"), "expected email scrubbed")
+        try expect(!snap.lastCrashBody.contains("tok123"), "expected bearer token scrubbed")
+        try expect(!snap.lastCrashBody.contains("/Users/alice/"), "expected home path scrubbed")
 
+        #if os(macOS)
         // 3. Verify ThoonSparkle bridge & shared URL builder
         let bridge = ThoonSparkleBridge(client: client)
         let appcast = try await MainActor.run {
@@ -319,19 +424,28 @@ struct ThoonSmokeTest {
             "expected encoded slash in path segment: \(escapedAppcast.absoluteString)"
         )
         try await bridge.reportSparkleError(message: "signature invalid")
+        #endif
 
-        // 4. Verify ThoonSwiftUI observable state wrapper
+        #if canImport(SwiftUI) && canImport(Combine)
+        // 4. Verify ThoonSwiftUI observable state wrapper + re-entrancy guard
         let state = await MainActor.run { ThoonUpdaterState(client: client) }
-        await state.reportStartIfNeeded()
-        await state.checkForUpdates()
+        async let s1: Void = state.reportStartIfNeeded()
+        async let s2: Void = state.reportStartIfNeeded()
+        _ = await (s1, s2)
+        async let c1: Void = state.checkForUpdates()
+        async let c2: Void = state.checkForUpdates()
+        _ = await (c1, c2)
         let (status, didStart, assetFound) = await MainActor.run {
             (state.status, state.didReportStart, state.selectedAsset != nil)
         }
         try expect(didStart, "expected didReportStart == true")
         try expect(assetFound, "expected selectedAsset != nil")
         try expect(status == .available(version: "2.1.0", notes: "Faster"), "unexpected SwiftUI state: \(status)")
-        try expect(snap.paths.contains("/c/macapp/boot-ok"), "expected boot-ok report")
-        try expect(snap.paths.contains("/c/macapp"), "expected crash report")
+        #endif
+
+        let finalSnap = recorder.snapshot()
+        try expect(finalSnap.paths.contains("/c/macapp/boot-ok"), "expected boot-ok report")
+        try expect(finalSnap.paths.contains("/c/macapp"), "expected crash report")
 
         print("ThoonSmokeTest: ok (ThoonCore + ThoonSparkle + ThoonSwiftUI)")
     }

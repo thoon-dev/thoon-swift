@@ -1,3 +1,4 @@
+#if canImport(SwiftUI) && canImport(Combine)
 import Combine
 import Foundation
 import ThoonCore
@@ -26,6 +27,8 @@ public final class ThoonUpdaterState: ObservableObject {
     @Published public private(set) var lastError: String?
 
     public let client: ThoonClient
+    private var activeCheckTask: Task<Void, Never>?
+    private var activeStartTask: Task<Void, Never>?
 
     public init(client: ThoonClient) {
         self.client = client
@@ -33,55 +36,76 @@ public final class ThoonUpdaterState: ObservableObject {
 
     public func reportStartIfNeeded() async {
         guard !didReportStart else { return }
-        do {
-            try await client.reportStart()
-            didReportStart = true
-            lastError = nil
-        } catch {
-            // Startup telemetry must never interrupt app launch, but expose the error.
-            lastError = String(describing: error)
+        if let active = activeStartTask {
+            await active.value
+            return
         }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.activeStartTask = nil }
+            do {
+                try await self.client.reportStart()
+                self.didReportStart = true
+                self.lastError = nil
+            } catch {
+                // Startup telemetry must never interrupt app launch, but expose the error.
+                self.lastError = String(describing: error)
+            }
+        }
+        activeStartTask = task
+        await task.value
     }
 
     public func checkForUpdates() async {
-        isChecking = true
-        status = .checking
-        lastError = nil
-        defer {
-            isChecking = false
-            lastCheckedAt = Date()
+        if let active = activeCheckTask {
+            await active.value
+            return
         }
-
-        do {
-            let result = try await client.checkUpdate()
-            switch result {
-            case let .upToDate(skew, _):
-                self.skew = skew
-                self.availableRelease = nil
-                self.selectedAsset = nil
-                self.status = .upToDate
-            case let .notModified(skew, _):
-                if let skew { self.skew = skew }
-                if case .checking = self.status {
-                    self.status = self.availableRelease.map {
-                        .available(version: $0.version, notes: $0.notes)
-                    } ?? .upToDate
-                }
-            case let .available(release, asset, skew, _):
-                self.skew = skew
-                self.availableRelease = release
-                self.selectedAsset = asset
-                self.status = .available(version: release.version, notes: release.notes)
-            case let .manualUpdateRequired(details, skew):
-                self.skew = skew
-                self.availableRelease = nil
-                self.selectedAsset = nil
-                self.status = .manualUpdateRequired(details: details)
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.isChecking = true
+            self.status = .checking
+            self.lastError = nil
+            defer {
+                self.isChecking = false
+                self.lastCheckedAt = Date()
+                self.activeCheckTask = nil
             }
-        } catch {
-            let message = String(describing: error)
-            self.lastError = message
-            self.status = .failed(message)
+
+            do {
+                let result = try await self.client.checkUpdate()
+                switch result {
+                case let .upToDate(skew, _):
+                    self.skew = skew
+                    self.availableRelease = nil
+                    self.selectedAsset = nil
+                    self.status = .upToDate
+                case let .notModified(skew, _):
+                    if let skew { self.skew = skew }
+                    if case .checking = self.status {
+                        self.status = self.availableRelease.map {
+                            .available(version: $0.version, notes: $0.notes)
+                        } ?? .upToDate
+                    }
+                case let .available(release, asset, skew, _):
+                    self.skew = skew
+                    self.availableRelease = release
+                    self.selectedAsset = asset
+                    self.status = .available(version: release.version, notes: release.notes)
+                case let .manualUpdateRequired(details, skew):
+                    self.skew = skew
+                    self.availableRelease = nil
+                    self.selectedAsset = nil
+                    self.status = .manualUpdateRequired(details: details)
+                }
+            } catch {
+                let message = String(describing: error)
+                self.lastError = message
+                self.status = .failed(message)
+            }
         }
+        activeCheckTask = task
+        await task.value
     }
 }
+#endif

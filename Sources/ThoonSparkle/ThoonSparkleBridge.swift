@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import ThoonCore
 
@@ -79,3 +80,4 @@ public final class ThoonSparkleBridge: Sendable {
         return url
     }
 }
+#endif

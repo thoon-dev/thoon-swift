@@ -20,6 +20,9 @@ let package = Package(
             name: "ThoonSmokeTest",
             dependencies: ["ThoonCore", "ThoonSparkle", "ThoonSwiftUI"]
         ),
-        .testTarget(name: "ThoonSDKTests", dependencies: ["ThoonCore"]),
+        .testTarget(
+            name: "ThoonSDKTests",
+            dependencies: ["ThoonCore", "ThoonSparkle", "ThoonSwiftUI"]
+        ),
     ]
 )

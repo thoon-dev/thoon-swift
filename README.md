@@ -37,6 +37,8 @@ switch try await client.checkUpdate() {
 case let .available(release, asset?, _, _):
     let fileURL = try await client.downloadVerified(asset: asset, to: destinationURL)
     print(release.version, fileURL.path)
+case let .available(release, nil, _, _):
+    print("Update \(release.version) available, no matching asset for this platform/arch")
 case let .manualUpdateRequired(details, _):
     print("Manual update required:", details?.minimumVersion ?? "")
 case .notModified, .upToDate:
