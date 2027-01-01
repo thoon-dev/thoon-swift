@@ -1,6 +1,6 @@
 # Thoon SDK for Swift
 
-Update checks, verified downloads, changelogs, and Crash Guard reports for Swift 6 apps published with [Thoon](https://docs.thoon.dev). Foundation and CryptoKit only. Requires macOS 13 or iOS 16.
+Update checks, verified downloads, changelogs, and Crash Guard reports for macOS, iOS, and CLI apps distributed with [Thoon](https://thoon.dev). Zero external runtime dependencies (Foundation and CryptoKit only). Requires Swift 6 and macOS 13+ or iOS 16+.
 
 > [!WARNING]
 > Experimental, before v1. The API can still change. There is no tagged version yet.
@@ -54,7 +54,7 @@ try await client.reportStart()
 swift test
 ```
 
-On macOS CommandLineTools without XCTest, run the internal smoke test target:
+On macOS Command Line Tools without XCTest, run the built-in smoke test target:
 
 ```bash
 swift run ThoonSmokeTest
@@ -64,7 +64,7 @@ swift run ThoonSmokeTest
 
 [TypeScript](https://github.com/thoon-dev/thoon-ts) · [Go](https://github.com/thoon-dev/thoon-go) · [Rust](https://github.com/thoon-dev/thoon-rs) · [Python](https://github.com/thoon-dev/thoon-python) · [.NET](https://github.com/thoon-dev/thoon-dotnet) · [Dart and Flutter](https://github.com/thoon-dev/thoon-dart) · [Java and Kotlin](https://github.com/thoon-dev/thoon-java) · [C++](https://github.com/thoon-dev/thoon-cpp)
 
-[Docs](https://docs.thoon.dev) · [CLI and GitHub Actions](https://github.com/thoon-dev/thoon) · [Examples](https://github.com/thoon-dev/examples)
+[Thoon](https://thoon.dev) · [Docs](https://docs.thoon.dev) · [CLI and GitHub Actions](https://github.com/thoon-dev/thoon) · [Examples](https://github.com/thoon-dev/examples)
 
 ## License
 
